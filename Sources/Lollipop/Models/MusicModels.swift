@@ -31,7 +31,6 @@ struct PlayerState: Equatable, Sendable {
     var currentTime: Double = 0
     var duration: Double = 0
     var volume: Double = 100
-    var isMuted: Bool = false
     var repeatMode: RepeatMode = .off
     var isShuffled: Bool = false
     var likeStatus: LikeStatus = .indifferent
@@ -80,6 +79,7 @@ struct MusicItem: Identifiable, Hashable, Codable, Sendable {
     var artistBrowseId: String?
     var albumBrowseId: String?
     var setVideoId: String? = nil
+    var isLiked: Bool? = nil
     var accentColorHex: String? = nil
     var iconType: String? = nil
     var isExplicit: Bool = false

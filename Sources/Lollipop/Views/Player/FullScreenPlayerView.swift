@@ -262,6 +262,11 @@ struct FullScreenPlayerView: View {
                 currentVideoId: state.videoId,
                 isPlaying: state.isPlaying,
                 isRefreshing: isRefreshing,
+                isSignedIn: engine.isSignedIn,
+                isLiked: { engine.isLiked(videoId: $0) },
+                onToggleLike: { vid in
+                    Task { await engine.toggleLikeTrack(videoId: vid) }
+                },
                 onPlayTrack: { engine.play(item: $0) },
                 onRefresh: refreshNow
             )
@@ -275,6 +280,7 @@ struct FullScreenPlayerView: View {
             HStack {
                 Spacer()
                 HStack(spacing: 4) {
+                    likePillButton
                     togglePillButton(tab: .lyrics, systemImage: AppSymbols.lyricsQuote)
                     togglePillButton(tab: .queue, systemImage: AppSymbols.queueList)
                 }
@@ -284,6 +290,26 @@ struct FullScreenPlayerView: View {
                 .padding(.bottom, 16)
             }
         }
+    }
+
+    private var likePillButton: some View {
+        let isLiked = engine.isLiked(videoId: state.videoId)
+        return Button {
+            engine.toggleLike()
+        } label: {
+            Image(systemName: isLiked ? AppSymbols.heartFill : AppSymbols.heart)
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(
+                    state.hasTrack
+                        ? (isLiked ? AppColors.accent : Color.white.opacity(0.85))
+                        : Color.white.opacity(0.32)
+                )
+                .frame(width: 34, height: 30)
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .disabled(!state.hasTrack)
+        .help(isLiked ? L10n.unlike : L10n.like)
     }
 
     private func togglePillButton(tab: InspectorTab, systemImage: String) -> some View {

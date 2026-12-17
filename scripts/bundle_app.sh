@@ -3,14 +3,29 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 APP_NAME="Lollipop"
-VERSION="${VERSION:-1.0.3}"
+if [[ -z "${VERSION:-}" ]]; then
+  LATEST_TAG="$(git -C "$ROOT_DIR" describe --tags --match "v*" --abbrev=0 2>/dev/null || true)"
+  if [[ -n "$LATEST_TAG" ]]; then
+    BASE_VERSION="${LATEST_TAG#v}"
+    COMMITS_AHEAD="$(git -C "$ROOT_DIR" rev-list "${LATEST_TAG}..HEAD" --count 2>/dev/null || echo 0)"
+    IS_DIRTY="$(git -C "$ROOT_DIR" status --porcelain 2>/dev/null || true)"
+    if [[ "$COMMITS_AHEAD" -gt 0 || -n "$IS_DIRTY" ]]; then
+      VERSION="${BASE_VERSION}-dev"
+    else
+      VERSION="$BASE_VERSION"
+    fi
+  else
+    VERSION="0.0.0-dev"
+  fi
+fi
+BUILD_NUMBER="${BUILD_NUMBER:-$(git -C "$ROOT_DIR" rev-list --count HEAD 2>/dev/null || echo 1)}"
 SIGN_IDENTITY="${SIGN_IDENTITY:-yeoleobun}"
 APP_BUNDLE="$ROOT_DIR/build/${APP_NAME}.app"
 CONTENTS_DIR="$APP_BUNDLE/Contents"
 MACOS_DIR="$CONTENTS_DIR/MacOS"
 RESOURCES_DIR="$CONTENTS_DIR/Resources"
 
-echo "Building ${APP_NAME} (release)..."
+echo "Building ${APP_NAME} ${VERSION} (build ${BUILD_NUMBER})..."
 cd "$ROOT_DIR"
 swift build -c release
 
@@ -54,7 +69,7 @@ cat > "$CONTENTS_DIR/Info.plist" << PLIST
     <key>CFBundleShortVersionString</key>
     <string>${VERSION}</string>
     <key>CFBundleVersion</key>
-    <string>1</string>
+    <string>${BUILD_NUMBER}</string>
     <key>LSApplicationCategoryType</key>
     <string>public.app-category.music</string>
     <key>LSMinimumSystemVersion</key>

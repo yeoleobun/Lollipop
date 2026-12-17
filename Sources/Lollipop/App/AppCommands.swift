@@ -42,11 +42,6 @@ struct AppCommands: Commands {
             }
             .keyboardShortcut(.downArrow, modifiers: .command)
 
-            Button(engine.playerState.isMuted ? L10n.unmute : L10n.mute) {
-                engine.toggleMute()
-            }
-            .keyboardShortcut("m", modifiers: [.command, .shift])
-
             Divider()
 
             Button(L10n.likeCurrentSong) {

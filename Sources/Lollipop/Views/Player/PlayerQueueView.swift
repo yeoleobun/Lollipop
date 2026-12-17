@@ -6,6 +6,9 @@ struct PlayerQueueView: View {
     let currentVideoId: String
     let isPlaying: Bool
     let isRefreshing: Bool
+    var isSignedIn: Bool = false
+    var isLiked: ((String) -> Bool)? = nil
+    var onToggleLike: ((String) -> Void)? = nil
     let onPlayTrack: (MusicItem) -> Void
     let onRefresh: () -> Void
 
@@ -87,6 +90,23 @@ struct PlayerQueueView: View {
             }
 
             Spacer(minLength: 8)
+
+            if isSignedIn, let vid = track.videoId, !vid.isEmpty, let isLiked, let onToggleLike {
+                let liked = isLiked(vid)
+                if liked {
+                    Button {
+                        onToggleLike(vid)
+                    } label: {
+                        Image(systemName: AppSymbols.heartFill)
+                            .font(.system(size: 12.5, weight: .medium))
+                            .foregroundStyle(AppColors.accent)
+                            .frame(width: 24, height: 24)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help(L10n.unlike)
+                }
+            }
 
             if isCurrent {
                 EqualizerBarsView(isPlaying: isPlaying)

@@ -64,7 +64,7 @@ struct TrackActionsMenuContent: View {
         self.artworkURL = playerState.artworkURL
         self.videoId = playerState.videoId.isEmpty ? nil : playerState.videoId
         self.isCurrentPlayerTrack = true
-        self.isLiked = playerState.likeStatus == .like
+        self.isLiked = engine.isLiked(videoId: playerState.videoId)
         self.engine = engine
         self.onOpenRoute = onOpenRoute
         self.onRemoveFromPlaylist = nil
@@ -129,22 +129,17 @@ struct TrackActionsMenuContent: View {
             }
         }
 
-        if isCurrentPlayerTrack, let engine {
-            Button {
-                engine.toggleLike()
-            } label: {
-                Label(
-                    isLiked ? L10n.unlike : L10n.like,
-                    systemImage: isLiked ? AppSymbols.heartSlash : AppSymbols.heart
-                )
-            }
-        } else if let vid = videoId, !vid.isEmpty, let engine, engine.isSignedIn {
+        if !isCurrentPlayerTrack, let vid = videoId, !vid.isEmpty, let engine, engine.isSignedIn {
+            let liked = engine.isLiked(videoId: vid)
             Button {
                 Task {
-                    _ = await engine.likeTrack(videoId: vid)
+                    _ = await engine.toggleLikeTrack(videoId: vid)
                 }
             } label: {
-                Label(L10n.like, systemImage: AppSymbols.heart)
+                Label(
+                    liked ? L10n.unlike : L10n.like,
+                    systemImage: liked ? AppSymbols.heartSlash : AppSymbols.heart
+                )
             }
         }
 
@@ -227,7 +222,7 @@ struct TrackEllipsisMenuButton: View {
         self.artworkURL = playerState.artworkURL
         self.videoId = playerState.videoId.isEmpty ? nil : playerState.videoId
         self.isCurrentPlayerTrack = true
-        self.isLiked = playerState.likeStatus == .like
+        self.isLiked = engine.isLiked(videoId: playerState.videoId)
         self.engine = engine
         self.onOpenRoute = onOpenRoute
         self.onRemoveFromPlaylist = nil

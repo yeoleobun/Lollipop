@@ -165,14 +165,35 @@ struct NowPlayingBar: View {
         }
     }
 
-    // MARK: - Right: Lyrics, Playing Next, Volume Popover
+    // MARK: - Right: Like, Lyrics, Playing Next, Volume Popover
 
     private var inspectorAndVolumeControls: some View {
         HStack(spacing: 2) {
+            likeButton
             inspectorButton(tab: .lyrics, symbol: AppSymbols.lyricsQuote)
             inspectorButton(tab: .queue, symbol: AppSymbols.queueList)
             VolumeControlView(engine: engine, style: .popoverButton)
         }
+    }
+
+    private var likeButton: some View {
+        let isLiked = engine.isLiked(videoId: state.videoId)
+        return Button {
+            engine.toggleLike()
+        } label: {
+            Image(systemName: isLiked ? AppSymbols.heartFill : AppSymbols.heart)
+                .font(.system(size: 17, weight: .medium))
+        }
+        .buttonStyle(
+            PlayerIconButtonStyle(
+                size: 36,
+                foreground: state.hasTrack
+                    ? (isLiked ? AppColors.accent : .primary.opacity(0.82))
+                    : .primary.opacity(0.32)
+            )
+        )
+        .disabled(!state.hasTrack)
+        .help(isLiked ? L10n.unlike : L10n.like)
     }
 
     private func inspectorButton(tab: InspectorTab, symbol: String) -> some View {

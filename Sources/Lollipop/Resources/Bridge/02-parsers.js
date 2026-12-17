@@ -225,6 +225,19 @@
     const artworkURL = bestThumbnail(thumbs) || fallbackArtwork || '';
     const id = videoId || browseId || `${title}-${subtitle}-${Math.random().toString(36).slice(2, 7)}`;
 
+    let isLiked = null;
+    const topButtons = r.menu?.menuRenderer?.topLevelButtons || [];
+    for (const tb of topButtons) {
+      const ls = tb?.likeButtonRenderer?.likeStatus;
+      if (ls === 'LIKE') {
+        isLiked = true;
+        break;
+      } else if (ls === 'INDIFFERENT' || ls === 'DISLIKE') {
+        isLiked = false;
+        break;
+      }
+    }
+
     return {
       id,
       title,
@@ -240,6 +253,7 @@
       artistBrowseId,
       albumBrowseId,
       setVideoId,
+      isLiked,
       isExplicit: !!(
         r.badges && r.badges.some(b => b?.musicInlineBadgeRenderer?.icon?.iconType === 'MUSIC_EXPLICIT_BADGE')
       )
@@ -464,12 +478,14 @@
       const title = runsText(c.text);
       const navEp = c.navigationEndpoint?.browseEndpoint || {};
       const deselectEp = c.onDeselectedCommand?.browseEndpoint || {};
-      if (!title || !navEp.browseId) continue;
+      const browseId = navEp.browseId || deselectEp.browseId || null;
+      if (!title || !browseId) continue;
+      const params = navEp.params || null;
       chips.push({
-        id: navEp.params || title,
+        id: `${browseId}:${params || title}`,
         title,
-        browseId: navEp.browseId,
-        params: navEp.params || null,
+        browseId,
+        params,
         isSelected: !!c.isSelected,
         deselectBrowseId: deselectEp.browseId || null,
         deselectParams: deselectEp.params || null

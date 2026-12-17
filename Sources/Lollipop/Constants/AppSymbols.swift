@@ -23,14 +23,13 @@ enum AppSymbols {
 
     // MARK: - Volume
     static let speakerQuiet = "speaker.fill"
-    static let speakerMuted = "speaker.slash.fill"
     static let speakerLow = "speaker.wave.1.fill"
     static let speakerMedium = "speaker.wave.2.fill"
     static let speakerHigh = "speaker.wave.3.fill"
 
-    static func volumeSpeaker(volume: Double, isMuted: Bool) -> String {
-        if isMuted || volume == 0 {
-            return speakerMuted
+    static func volumeSpeaker(volume: Double) -> String {
+        if volume == 0 {
+            return speakerQuiet
         } else if volume < 35 {
             return speakerLow
         } else if volume < 70 {
@@ -45,6 +44,7 @@ enum AppSymbols {
     static let plus = "plus"
     static let addToPlaylist = "text.badge.plus"
     static let heart = "heart"
+    static let heartFill = "heart.fill"
     static let heartSlash = "heart.slash"
     static let trash = "trash"
     static let pencil = "pencil"

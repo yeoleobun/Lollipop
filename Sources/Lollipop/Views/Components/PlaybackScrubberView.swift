@@ -50,9 +50,9 @@ struct PlaybackScrubberView: View {
     private var fillColor: Color {
         switch style {
         case .compactBar:
-            return isEmphasized ? AppColors.accent : Color.primary.opacity(0.65)
+            return Color.primary.opacity(isEmphasized ? 0.85 : 0.60)
         case .fullScreen:
-            return .white.opacity(0.92)
+            return .white.opacity(isEmphasized ? 1.0 : 0.88)
         }
     }
 

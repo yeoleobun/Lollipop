@@ -1,6 +1,8 @@
 import AppKit
 import Foundation
+import Network
 import Observation
+import OSLog
 @preconcurrency import WebKit
 
 private final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandler {
@@ -49,6 +51,9 @@ final class YouTubeMusicEngine: NSObject, WKNavigationDelegate, WKUIDelegate {
     // MARK: - Embedded WebView & Auth
     let webView: WKWebView
     private let nowPlaying = NowPlayingManager()
+    private let logger = Logger(subsystem: "com.lollipop", category: "Engine")
+    private let pathMonitor = NWPathMonitor()
+    private let pathMonitorQueue = DispatchQueue(label: "com.lollipop.network.monitor")
 
     // MARK: - Playback & Session State
     var playerState = PlayerState()
@@ -56,6 +61,8 @@ final class YouTubeMusicEngine: NSObject, WKNavigationDelegate, WKUIDelegate {
     /// while playing and do zero work when paused or buffering.
     var playbackClock = PlaybackClockAnchor()
     var isEngineLoaded = false
+    var isEngineStarting = false
+    var isOffline = false
     var showEmbeddedPlayerSheet = false
     var showSignInSheet = false
     var playlistEditorMode: PlaylistEditorMode? = nil
@@ -83,6 +90,7 @@ final class YouTubeMusicEngine: NSObject, WKNavigationDelegate, WKUIDelegate {
     var librarySections: [MusicSection] = []
     var searchSections: [MusicSection] = []
     var userPlaylists: [UserPlaylist] = []
+    var likedVideoIds: Set<String> = []
 
     var queue: [MusicItem] = []
     var lyrics: LyricsData?
@@ -98,6 +106,9 @@ final class YouTubeMusicEngine: NSObject, WKNavigationDelegate, WKUIDelegate {
 
     private var lastFetchedVideoId: String = ""
     private var lastSignedInState: Bool = false
+    private var likeMutationDates: [String: Date] = [:]
+    private var hasStarted = false
+    private var isShutDown = false
 
     // Unified async cache layer shared across Artists, Albums/Playlists, Songs, and Lyrics
     let cache = MusicCacheStore()
@@ -128,7 +139,70 @@ final class YouTubeMusicEngine: NSObject, WKNavigationDelegate, WKUIDelegate {
         config.userContentController.add(proxy, name: Bridge.handlerName)
 
         wireNowPlaying()
+    }
+
+    deinit {
+        pathMonitor.cancel()
+    }
+
+    func startIfNeeded() {
+        guard !hasStarted, !isShutDown else { return }
+        hasStarted = true
+        DiagnosticLogger.shared.info("Engine", "Starting YouTubeMusicEngine")
+        startNetworkMonitoring()
         loadYouTubeMusic()
+    }
+
+    func shutdown() {
+        guard !isShutDown else { return }
+        isShutDown = true
+        DiagnosticLogger.shared.info("Engine", "Shutting down YouTubeMusicEngine")
+        pathMonitor.cancel()
+        evalVoid(Bridge.pause)
+        webView.stopLoading()
+        webView.navigationDelegate = nil
+        webView.uiDelegate = nil
+        webView.configuration.userContentController.removeScriptMessageHandler(forName: Bridge.handlerName)
+        webView.loadHTMLString("", baseURL: nil)
+        webView.removeFromSuperview()
+    }
+
+    private func startNetworkMonitoring() {
+        pathMonitor.pathUpdateHandler = { [weak self] path in
+            let online = path.status == .satisfied
+            Task { @MainActor [weak self] in
+                self?.handleNetworkStatusChange(isOnline: online)
+            }
+        }
+        pathMonitor.start(queue: pathMonitorQueue)
+    }
+
+    private func handleNetworkStatusChange(isOnline: Bool) {
+        let wasOffline = isOffline
+        isOffline = !isOnline
+        if wasOffline != isOffline {
+            DiagnosticLogger.shared.info("Network", "Connectivity changed: isOnline=\(isOnline)")
+        }
+
+        if isOnline {
+            if !isEngineLoaded {
+                if !isEngineStarting || wasOffline {
+                    loadYouTubeMusic()
+                }
+            } else if wasOffline {
+                errorMessage = nil
+                if homeSections.isEmpty && !isLoadingHome {
+                    Task { await refreshHome() }
+                }
+            }
+        } else {
+            if !isEngineLoaded {
+                isEngineStarting = false
+                errorMessage = L10n.engineOffline
+            } else if homeSections.isEmpty {
+                errorMessage = L10n.engineOffline
+            }
+        }
     }
 
     private func wireNowPlaying() {
@@ -141,7 +215,18 @@ final class YouTubeMusicEngine: NSObject, WKNavigationDelegate, WKUIDelegate {
     }
 
     func loadYouTubeMusic() {
-        guard let url = URL(string: YouTubeMusicConstants.origin) else { return }
+        guard !isShutDown, let url = URL(string: YouTubeMusicConstants.origin) else { return }
+        if isOffline {
+            isEngineStarting = false
+            errorMessage = L10n.engineOffline
+            DiagnosticLogger.shared.warning("Engine", "loadYouTubeMusic skipped: offline")
+            return
+        }
+        isEngineLoaded = false
+        isEngineStarting = true
+        errorMessage = nil
+        DiagnosticLogger.shared.info("Engine", "Loading \(url.absoluteString)")
+        webView.stopLoading()
         webView.load(URLRequest(url: url))
     }
 
@@ -161,6 +246,8 @@ final class YouTubeMusicEngine: NSObject, WKNavigationDelegate, WKUIDelegate {
         showSignInSheet = false
         homeSections = []
         homeContinuation = nil
+        homeChips = []
+        selectedHomeChip = nil
         loadYouTubeMusic()
     }
 
@@ -176,6 +263,7 @@ final class YouTubeMusicEngine: NSObject, WKNavigationDelegate, WKUIDelegate {
         playerState.accountEmail = ""
         playerState.accountAvatarURL = ""
         userPlaylists = []
+        likedVideoIds = []
         homeSections = []
         homeContinuation = nil
         homeChips = []
@@ -189,7 +277,41 @@ final class YouTubeMusicEngine: NSObject, WKNavigationDelegate, WKUIDelegate {
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         if let host = webView.url?.host, host.contains(YouTubeMusicConstants.host) {
             self.isEngineLoaded = true
+            self.isEngineStarting = false
+            self.errorMessage = nil
+            DiagnosticLogger.shared.info("WebView", "didFinish navigation host=\(host)")
         }
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        handleWebViewNavigationError(error)
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        handleWebViewNavigationError(error)
+    }
+
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        guard !isShutDown else { return }
+        logger.warning("WebContent process terminated; reloading YouTube Music session.")
+        DiagnosticLogger.shared.warning("WebView", "WebContent process terminated; reloading session")
+        isEngineLoaded = false
+        isEngineStarting = false
+        if !isOffline {
+            loadYouTubeMusic()
+        }
+    }
+
+    private func handleWebViewNavigationError(_ error: Error) {
+        let nsError = error as NSError
+        // Ignore normal cancellations (e.g. redirects or manual reloads)
+        if nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled {
+            return
+        }
+        isEngineLoaded = false
+        isEngineStarting = false
+        errorMessage = friendlyErrorMessage(for: error)
+        DiagnosticLogger.shared.error("WebView", "Navigation error: \(nsError.domain)(\(nsError.code)) \(error.localizedDescription)")
     }
 
     func webView(
@@ -213,8 +335,11 @@ final class YouTubeMusicEngine: NSObject, WKNavigationDelegate, WKUIDelegate {
             updatePlayerState(from: payload)
         case Bridge.eventEngineReady:
             isEngineLoaded = true
+            isEngineStarting = false
+            errorMessage = nil
             let signedIn = payload[PayloadKey.isSignedIn] as? Bool ?? false
             lastSignedInState = signedIn
+            DiagnosticLogger.shared.info("Bridge", "engineReady signedIn=\(signedIn)")
             Task {
                 if homeSections.isEmpty {
                     await refreshHome()
@@ -226,7 +351,23 @@ final class YouTubeMusicEngine: NSObject, WKNavigationDelegate, WKUIDelegate {
                     if userPlaylists.isEmpty {
                         await refreshUserPlaylists()
                     }
+                    if likedVideoIds.isEmpty {
+                        await refreshLikedVideoIds()
+                    }
                 }
+            }
+        case Bridge.eventDiagnostic:
+            let level = (payload["level"] as? String ?? "info").lowercased()
+            let event = payload["event"] as? String ?? "unknown"
+            let detail = payload["detail"] as? String ?? ""
+            let msg = detail.isEmpty ? event : "\(event): \(detail)"
+            switch level {
+            case "error":
+                DiagnosticLogger.shared.error("BridgeJS", msg)
+            case "warn", "warning":
+                DiagnosticLogger.shared.warning("BridgeJS", msg)
+            default:
+                DiagnosticLogger.shared.info("BridgeJS", msg)
             }
         default:
             break
@@ -245,7 +386,6 @@ final class YouTubeMusicEngine: NSObject, WKNavigationDelegate, WKUIDelegate {
         let incomingTime = dict[PayloadKey.currentTime] as? Double ?? 0
         next.duration = dict[PayloadKey.duration] as? Double ?? 0
         next.volume = dict[PayloadKey.volume] as? Double ?? 100
-        next.isMuted = dict[PayloadKey.isMuted] as? Bool ?? false
         next.isShuffled = dict[PayloadKey.isShuffled] as? Bool ?? false
         next.isSignedIn = dict[PayloadKey.isSignedIn] as? Bool ?? false
         next.isReady = dict[PayloadKey.isReady] as? Bool ?? false
@@ -266,8 +406,26 @@ final class YouTubeMusicEngine: NSObject, WKNavigationDelegate, WKUIDelegate {
         if let rep = dict[PayloadKey.repeatMode] as? String, let mode = RepeatMode(rawValue: rep) {
             next.repeatMode = mode
         }
-        if let ls = dict[PayloadKey.likeStatus] as? String, let status = LikeStatus(rawValue: ls) {
-            next.likeStatus = status
+        let domLikeStatus = (dict[PayloadKey.likeStatus] as? String).flatMap(LikeStatus.init(rawValue:))
+        let hasRecentLikeMutation: Bool = {
+            guard !next.videoId.isEmpty, let mutatedAt = likeMutationDates[next.videoId] else {
+                return false
+            }
+            return Date().timeIntervalSince(mutatedAt) < 5.0
+        }()
+
+        if next.videoId.isEmpty {
+            next.likeStatus = .indifferent
+        } else if hasRecentLikeMutation {
+            next.likeStatus = likedVideoIds.contains(next.videoId) ? .like : .indifferent
+        } else if domLikeStatus == .like {
+            next.likeStatus = .like
+        } else if likedVideoIds.contains(next.videoId) {
+            next.likeStatus = .like
+        } else if let domLikeStatus {
+            next.likeStatus = domLikeStatus
+        } else if next.videoId != playerState.videoId {
+            next.likeStatus = .indifferent
         }
 
         let nextClock = PlaybackClockAnchor(
@@ -283,9 +441,26 @@ final class YouTubeMusicEngine: NSObject, WKNavigationDelegate, WKUIDelegate {
             playbackClock = nextClock
         }
 
+        let previousState = playerState
         if next != playerState {
             playerState = next
             nowPlaying.update(with: next)
+        }
+
+        if next.videoId != previousState.videoId && !next.videoId.isEmpty {
+            DiagnosticLogger.shared.info(
+                "Player",
+                "Track changed videoId=\(next.videoId) title=\"\(next.title)\" playing=\(next.isPlaying) duration=\(Int(next.duration))s"
+            )
+        } else if next.isPlaying != previousState.isPlaying {
+            DiagnosticLogger.shared.info(
+                "Player",
+                "Playback state changed playing=\(next.isPlaying) videoId=\(next.videoId) time=\(String(format: "%.1f", incomingTime))s"
+            )
+        }
+
+        if !next.videoId.isEmpty && !hasRecentLikeMutation && domLikeStatus == .like {
+            likedVideoIds.insert(next.videoId)
         }
 
         // Detect sign-in transition (only once ytcfg is ready so transient navigations don't clobber state)
@@ -296,12 +471,14 @@ final class YouTubeMusicEngine: NSObject, WKNavigationDelegate, WKUIDelegate {
                     await refreshHome()
                     await refreshAccountProfile()
                     await refreshUserPlaylists()
+                    await refreshLikedVideoIds()
                 }
             } else {
                 playerState.accountName = ""
                 playerState.accountEmail = ""
                 playerState.accountAvatarURL = ""
                 userPlaylists = []
+                likedVideoIds = []
             }
         }
 
@@ -349,7 +526,6 @@ final class YouTubeMusicEngine: NSObject, WKNavigationDelegate, WKUIDelegate {
     func setVolume(_ volume: Double) {
         let clamped = min(max(volume, 0), 100)
         playerState.volume = clamped
-        if clamped > 0 { playerState.isMuted = false }
         evalVoid(Bridge.setVolume(clamped))
     }
 
@@ -357,12 +533,26 @@ final class YouTubeMusicEngine: NSObject, WKNavigationDelegate, WKUIDelegate {
         setVolume(playerState.volume + delta)
     }
 
-    func toggleMute() {
-        evalVoid(Bridge.toggleMute)
+    func isLiked(videoId: String?) -> Bool {
+        guard let videoId, !videoId.isEmpty else { return false }
+        if likedVideoIds.contains(videoId) {
+            return true
+        }
+        if videoId == playerState.videoId {
+            return playerState.likeStatus == .like
+        }
+        return false
     }
 
     func toggleLike() {
-        evalVoid(Bridge.toggleLike)
+        let vid = playerState.videoId
+        guard !vid.isEmpty else {
+            logger.debug("toggleLike ignored: no active videoId")
+            return
+        }
+        Task {
+            _ = await toggleLikeTrack(videoId: vid)
+        }
     }
 
     func likeTrack(videoId: String) async -> Bool {
@@ -371,9 +561,127 @@ final class YouTubeMusicEngine: NSObject, WKNavigationDelegate, WKUIDelegate {
             let result: OkPayload = try await callAsyncBridge(
                 Bridge.likeTrack(videoIdJSON: jsString(videoId))
             )
+            if result.ok {
+                likedVideoIds.insert(videoId)
+                if videoId == playerState.videoId && playerState.likeStatus != .like {
+                    playerState.likeStatus = .like
+                    nowPlaying.update(with: playerState)
+                }
+                lastMutatedPlaylistId = BrowseID.likedMusicPlaylist
+                playlistMutationCounter += 1
+                logger.info("Liked track \(videoId, privacy: .public)")
+            } else {
+                logger.error("likeTrack returned ok=false for \(videoId, privacy: .public)")
+            }
             return result.ok
         } catch {
+            logger.error("likeTrack failed for \(videoId, privacy: .public): \(error.localizedDescription, privacy: .public)")
             return false
+        }
+    }
+
+    func unlikeTrack(videoId: String) async -> Bool {
+        struct OkPayload: Decodable { let ok: Bool }
+        do {
+            let result: OkPayload = try await callAsyncBridge(
+                Bridge.unlikeTrack(videoIdJSON: jsString(videoId))
+            )
+            if result.ok {
+                likedVideoIds.remove(videoId)
+                if videoId == playerState.videoId && playerState.likeStatus == .like {
+                    playerState.likeStatus = .indifferent
+                    nowPlaying.update(with: playerState)
+                }
+                lastMutatedPlaylistId = BrowseID.likedMusicPlaylist
+                playlistMutationCounter += 1
+                logger.info("Unliked track \(videoId, privacy: .public)")
+            } else {
+                logger.error("unlikeTrack returned ok=false for \(videoId, privacy: .public)")
+            }
+            return result.ok
+        } catch {
+            logger.error("unlikeTrack failed for \(videoId, privacy: .public): \(error.localizedDescription, privacy: .public)")
+            return false
+        }
+    }
+
+    @discardableResult
+    func toggleLikeTrack(videoId: String) async -> Bool {
+        guard !videoId.isEmpty else { return false }
+        let wasLiked = isLiked(videoId: videoId)
+        likeMutationDates[videoId] = Date()
+        if wasLiked {
+            likedVideoIds.remove(videoId)
+            if videoId == playerState.videoId {
+                playerState.likeStatus = .indifferent
+                nowPlaying.update(with: playerState)
+            }
+            let ok = await unlikeTrack(videoId: videoId)
+            if !ok {
+                likedVideoIds.insert(videoId)
+                if videoId == playerState.videoId {
+                    playerState.likeStatus = .like
+                    nowPlaying.update(with: playerState)
+                }
+            }
+            return ok
+        } else {
+            likedVideoIds.insert(videoId)
+            if videoId == playerState.videoId {
+                playerState.likeStatus = .like
+                nowPlaying.update(with: playerState)
+            }
+            let ok = await likeTrack(videoId: videoId)
+            if !ok {
+                likedVideoIds.remove(videoId)
+                if videoId == playerState.videoId {
+                    playerState.likeStatus = .indifferent
+                    nowPlaying.update(with: playerState)
+                }
+            }
+            return ok
+        }
+    }
+
+    func refreshLikedVideoIds() async {
+        do {
+            let ids: [String] = try await callAsyncBridge(Bridge.fetchLikedVideoIds())
+            if !ids.isEmpty || likedVideoIds.isEmpty {
+                likedVideoIds = Set(ids)
+                syncCurrentTrackLikeStatus()
+                logger.info("Loaded \(ids.count) liked video IDs")
+            }
+        } catch {
+            logger.error("refreshLikedVideoIds failed: \(error.localizedDescription, privacy: .public)")
+        }
+    }
+
+    private func syncCurrentTrackLikeStatus() {
+        guard !playerState.videoId.isEmpty else { return }
+        if likedVideoIds.contains(playerState.videoId) && playerState.likeStatus != .like {
+            playerState.likeStatus = .like
+            nowPlaying.update(with: playerState)
+        }
+    }
+
+    private func syncLikedHints(from sections: [MusicSection]) {
+        for section in sections {
+            syncLikedHints(from: section.items)
+        }
+    }
+
+    private func syncLikedHints(from items: [MusicItem]) {
+        var added = false
+        for item in items {
+            guard let vid = item.videoId, !vid.isEmpty, let liked = item.isLiked else { continue }
+            if liked {
+                if likedVideoIds.insert(vid).inserted {
+                    added = true
+                }
+            }
+        }
+        if added {
+            syncCurrentTrackLikeStatus()
         }
     }
 
@@ -386,6 +694,10 @@ final class YouTubeMusicEngine: NSObject, WKNavigationDelegate, WKUIDelegate {
     }
 
     func play(videoId: String, playlistId: String? = nil, params: String? = nil) {
+        DiagnosticLogger.shared.info(
+            "Player",
+            "play requested videoId=\(videoId) playlistId=\(playlistId ?? "nil")"
+        )
         let vidJSON = jsString(videoId)
         let plJSON = playlistId.map { jsString($0) } ?? "null"
         let paramsJSON = params.map { jsString($0) } ?? "null"
@@ -416,15 +728,32 @@ final class YouTubeMusicEngine: NSObject, WKNavigationDelegate, WKUIDelegate {
 
     // MARK: - Content Fetching
 
+    private func ensureEngineReadyOrReload() -> Bool {
+        if isOffline {
+            errorMessage = L10n.engineOffline
+            return false
+        }
+        if !isEngineLoaded {
+            if !isEngineStarting {
+                loadYouTubeMusic()
+            }
+            return false
+        }
+        return true
+    }
+
     func refreshHome(forceRefresh: Bool = true) async {
+        guard ensureEngineReadyOrReload() else { return }
         homeFetchGeneration += 1
         let gen = homeFetchGeneration
         isLoadingHome = true
+        isLoadingMoreHome = false
         defer { if homeFetchGeneration == gen { isLoadingHome = false } }
 
-        let targetBrowseId = selectedHomeChip?.browseId ?? BrowseID.home
-        let targetParams = selectedHomeChip?.params
-        let extraPages = selectedHomeChip == nil ? 2 : 1
+        let activeChip = selectedHomeChip
+        let targetBrowseId = activeChip?.browseId ?? BrowseID.home
+        let targetParams = activeChip?.params
+        let extraPages = activeChip == nil ? 2 : 1
         do {
             let page = try await cache.loadBrowsePage(
                 browseId: targetBrowseId,
@@ -439,20 +768,21 @@ final class YouTubeMusicEngine: NSObject, WKNavigationDelegate, WKUIDelegate {
             }
             guard homeFetchGeneration == gen else { return }
             homeSections = page.sections
-            if !page.chips.isEmpty {
+            if (activeChip == nil || homeChips.isEmpty) && !page.chips.isEmpty {
                 homeChips = page.chips
             }
             homeContinuation = page.continuation
             errorMessage = nil
         } catch {
             if homeFetchGeneration == gen {
-                errorMessage = error.localizedDescription
+                errorMessage = friendlyErrorMessage(for: error)
             }
         }
     }
 
     func selectHomeChip(_ chip: BrowseChip) async {
-        let isDeselecting = selectedHomeChip?.id == chip.id || chip.isSelected
+        let previousChip = selectedHomeChip
+        let isDeselecting = previousChip?.id == chip.id
         let nextChip: BrowseChip? = isDeselecting ? nil : chip
         let browseId = isDeselecting ? (chip.deselectBrowseId ?? BrowseID.home) : chip.browseId
         let params = isDeselecting ? chip.deselectParams : chip.params
@@ -461,13 +791,22 @@ final class YouTubeMusicEngine: NSObject, WKNavigationDelegate, WKUIDelegate {
         selectedHomeChip = nextChip
         homeFetchGeneration += 1
         let gen = homeFetchGeneration
+        isLoadingMoreHome = false
 
         // Instant smooth update from unified cache if fresh
         if let cached = cache.browsePage(browseId: browseId, params: params) {
             homeSections = cached.sections
-            if !cached.chips.isEmpty { homeChips = cached.chips }
+            if (nextChip == nil || homeChips.isEmpty) && !cached.chips.isEmpty {
+                homeChips = cached.chips
+            }
             homeContinuation = cached.continuation
+            isLoadingHome = false
             errorMessage = nil
+            return
+        }
+
+        guard ensureEngineReadyOrReload() else {
+            selectedHomeChip = previousChip
             return
         }
 
@@ -487,20 +826,24 @@ final class YouTubeMusicEngine: NSObject, WKNavigationDelegate, WKUIDelegate {
             }
             guard homeFetchGeneration == gen else { return }
             homeSections = page.sections
-            if !page.chips.isEmpty { homeChips = page.chips }
+            if (nextChip == nil || homeChips.isEmpty) && !page.chips.isEmpty {
+                homeChips = page.chips
+            }
             homeContinuation = page.continuation
             errorMessage = nil
         } catch {
             if homeFetchGeneration == gen {
-                errorMessage = error.localizedDescription
+                selectedHomeChip = previousChip
+                errorMessage = friendlyErrorMessage(for: error)
             }
         }
     }
 
     func loadMoreHome() async {
         guard !isLoadingMoreHome, let token = homeContinuation, !token.isEmpty else { return }
+        let gen = homeFetchGeneration
         isLoadingMoreHome = true
-        defer { isLoadingMoreHome = false }
+        defer { if homeFetchGeneration == gen { isLoadingMoreHome = false } }
         let targetBrowseId = selectedHomeChip?.browseId ?? BrowseID.home
         let targetParams = selectedHomeChip?.params
         do {
@@ -508,12 +851,13 @@ final class YouTubeMusicEngine: NSObject, WKNavigationDelegate, WKUIDelegate {
                 continuation: token,
                 sectionOffset: (homeSections.count + 1) * 10
             )
+            guard homeFetchGeneration == gen else { return }
             if !payload.sections.isEmpty {
                 homeSections.append(contentsOf: payload.sections)
                 cache.index(sections: payload.sections)
                 cache.storeBrowsePage(
                     BrowsePagePayload(
-                        chips: homeChips,
+                        chips: selectedHomeChip == nil ? homeChips : [],
                         sections: homeSections,
                         continuation: payload.continuation
                     ),
@@ -523,11 +867,14 @@ final class YouTubeMusicEngine: NSObject, WKNavigationDelegate, WKUIDelegate {
             }
             homeContinuation = payload.continuation
         } catch {
-            homeContinuation = nil
+            if homeFetchGeneration == gen {
+                homeContinuation = nil
+            }
         }
     }
 
     func refreshExplore(forceRefresh: Bool = true) async {
+        guard ensureEngineReadyOrReload() else { return }
         isLoadingExplore = true
         defer { isLoadingExplore = false }
         do {
@@ -546,7 +893,7 @@ final class YouTubeMusicEngine: NSObject, WKNavigationDelegate, WKUIDelegate {
             exploreContinuation = page.continuation
             errorMessage = nil
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = friendlyErrorMessage(for: error)
         }
     }
 
@@ -634,6 +981,7 @@ final class YouTubeMusicEngine: NSObject, WKNavigationDelegate, WKUIDelegate {
         setLoading: (Bool) -> Void,
         applySections: ([MusicSection]) -> Void
     ) async {
+        guard ensureEngineReadyOrReload() else { return }
         setLoading(true)
         defer { setLoading(false) }
         do {
@@ -644,7 +992,7 @@ final class YouTubeMusicEngine: NSObject, WKNavigationDelegate, WKUIDelegate {
             cache.index(sections: sections)
             errorMessage = nil
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = friendlyErrorMessage(for: error)
         }
     }
 
@@ -698,7 +1046,7 @@ final class YouTubeMusicEngine: NSObject, WKNavigationDelegate, WKUIDelegate {
             await refreshUserPlaylists()
             return result.browseId
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = friendlyErrorMessage(for: error)
             return nil
         }
     }
@@ -728,7 +1076,7 @@ final class YouTubeMusicEngine: NSObject, WKNavigationDelegate, WKUIDelegate {
             }
             return result.ok
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = friendlyErrorMessage(for: error)
             return false
         }
     }
@@ -749,7 +1097,7 @@ final class YouTubeMusicEngine: NSObject, WKNavigationDelegate, WKUIDelegate {
             }
             return result.ok
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = friendlyErrorMessage(for: error)
             return false
         }
     }
@@ -771,7 +1119,7 @@ final class YouTubeMusicEngine: NSObject, WKNavigationDelegate, WKUIDelegate {
             }
             return result.ok
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = friendlyErrorMessage(for: error)
             return false
         }
     }
@@ -789,7 +1137,7 @@ final class YouTubeMusicEngine: NSObject, WKNavigationDelegate, WKUIDelegate {
             }
             return result.ok
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = friendlyErrorMessage(for: error)
             return false
         }
     }
@@ -809,9 +1157,10 @@ final class YouTubeMusicEngine: NSObject, WKNavigationDelegate, WKUIDelegate {
             )
             searchSections = sections
             cache.index(sections: sections)
+            syncLikedHints(from: sections)
             errorMessage = nil
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = friendlyErrorMessage(for: error)
         }
     }
 
@@ -827,7 +1176,7 @@ final class YouTubeMusicEngine: NSObject, WKNavigationDelegate, WKUIDelegate {
                 self.errorMessage = nil
                 return detail
             } catch {
-                self.errorMessage = error.localizedDescription
+                self.errorMessage = self.friendlyErrorMessage(for: error)
                 return nil
             }
         }
@@ -842,10 +1191,20 @@ final class YouTubeMusicEngine: NSObject, WKNavigationDelegate, WKUIDelegate {
                 let detail: CollectionDetail = try await self.callAsyncBridge(
                     Bridge.fetchCollection(browseIdJSON: self.jsString(key))
                 )
+                if key == BrowseID.likedMusicPlaylist {
+                    for track in detail.tracks {
+                        if let vid = track.videoId, !vid.isEmpty {
+                            self.likedVideoIds.insert(vid)
+                        }
+                    }
+                    self.syncCurrentTrackLikeStatus()
+                } else {
+                    self.syncLikedHints(from: detail.tracks)
+                }
                 self.errorMessage = nil
                 return detail
             } catch {
-                self.errorMessage = error.localizedDescription
+                self.errorMessage = self.friendlyErrorMessage(for: error)
                 return nil
             }
         }
@@ -864,6 +1223,7 @@ final class YouTubeMusicEngine: NSObject, WKNavigationDelegate, WKUIDelegate {
         struct QueueLyricsResponse: Decodable {
             let queue: [MusicItem]
             let lyrics: LyricsPayload?
+            let likeStatus: String?
         }
 
         // Clear stale lyrics immediately when switching songs, or restore from shared cache
@@ -879,6 +1239,23 @@ final class YouTubeMusicEngine: NSObject, WKNavigationDelegate, WKUIDelegate {
             )
             queue = response.queue
             cache.index(items: response.queue)
+
+            if let ls = response.likeStatus,
+               let status = LikeStatus(rawValue: ls),
+               playerState.videoId == videoId {
+                let isRecentlyMutated = likeMutationDates[videoId].map { Date().timeIntervalSince($0) < 5.0 } ?? false
+                if !isRecentlyMutated {
+                    if status == .like {
+                        likedVideoIds.insert(videoId)
+                        playerState.likeStatus = .like
+                        nowPlaying.update(with: playerState)
+                    } else if status == .dislike {
+                        likedVideoIds.remove(videoId)
+                        playerState.likeStatus = .dislike
+                        nowPlaying.update(with: playerState)
+                    }
+                }
+            }
 
             // Enrich active track's artistBrowseId & albumBrowseId from queue + shared track cache
             let active = response.queue.first(where: { $0.videoId == videoId }).map { cache.enrich($0) }
@@ -975,6 +1352,62 @@ final class YouTubeMusicEngine: NSObject, WKNavigationDelegate, WKUIDelegate {
             code: -1,
             userInfo: [NSLocalizedDescriptionKey: L10n.engineRequestFailed]
         )
+    }
+
+    private func friendlyErrorMessage(for error: Error) -> String {
+        if isOffline {
+            return L10n.engineOffline
+        }
+
+        let nsError = error as NSError
+
+        if nsError.domain == NSURLErrorDomain {
+            switch nsError.code {
+            case NSURLErrorNotConnectedToInternet,
+                 NSURLErrorNetworkConnectionLost,
+                 NSURLErrorTimedOut,
+                 NSURLErrorCannotFindHost,
+                 NSURLErrorCannotConnectToHost,
+                 NSURLErrorDNSLookupFailed,
+                 NSURLErrorInternationalRoamingOff,
+                 NSURLErrorDataNotAllowed:
+                return L10n.engineLoadFailed
+            default:
+                break
+            }
+        }
+
+        if nsError.domain == WKError.errorDomain,
+           nsError.code == WKError.javaScriptExceptionOccurred.rawValue {
+            let jsMessage = (nsError.userInfo["WKJavaScriptExceptionMessage"] as? String ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let lowered = jsMessage.lowercased()
+
+            if lowered.contains("load failed")
+                || lowered.contains("failed to fetch")
+                || lowered.contains("networkerror")
+                || lowered.contains("offline")
+                || lowered.contains("the internet connection appears to be offline") {
+                return L10n.engineLoadFailed
+            }
+
+            if lowered.contains("__lollipop")
+                || lowered.contains("still initializing")
+                || lowered.contains("undefined is not an object") {
+                return isEngineStarting ? L10n.engineConnecting : L10n.engineLoadFailed
+            }
+
+            if !jsMessage.isEmpty {
+                return jsMessage
+            }
+            return L10n.engineLoadFailed
+        }
+
+        if !isEngineLoaded {
+            return L10n.engineLoadFailed
+        }
+
+        return error.localizedDescription
     }
 
     private func jsString(_ value: String) -> String {

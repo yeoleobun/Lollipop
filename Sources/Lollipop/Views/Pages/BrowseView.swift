@@ -72,22 +72,14 @@ struct BrowseView: View {
 
         return ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 4) {
-                if let activeChip {
-                    NativeScopeChip(
-                        title: L10n.all,
-                        isSelected: false,
-                        namespace: chipSelectionNamespace
-                    ) {
-                        if let onSelectChip {
-                            Task { await onSelectChip(activeChip) }
-                        }
+                NativeScopeChip(
+                    title: L10n.all,
+                    isSelected: activeChip == nil,
+                    namespace: chipSelectionNamespace
+                ) {
+                    if let activeChip, let onSelectChip {
+                        Task { await onSelectChip(activeChip) }
                     }
-                } else {
-                    NativeScopeChip(
-                        title: L10n.all,
-                        isSelected: true,
-                        namespace: chipSelectionNamespace
-                    ) {}
                 }
 
                 ForEach(chips) { chip in
@@ -434,6 +426,7 @@ struct RemoteBrowseView: View {
     @ViewState private var continuation: String? = nil
     @ViewState private var isLoading = false
     @ViewState private var isLoadingMore = false
+    @ViewState private var fetchGeneration = 0
 
     var body: some View {
         BrowseView(
@@ -455,23 +448,47 @@ struct RemoteBrowseView: View {
                 await loadMore()
             },
             onRefresh: {
-                await load(browseId: route.browseId, params: route.params, forceRefresh: true)
+                let activeChip = chips.first(where: { $0.id == selectedChipId })
+                await load(
+                    browseId: activeChip?.browseId ?? route.browseId,
+                    params: activeChip?.params ?? route.params,
+                    isRoot: activeChip == nil,
+                    forceRefresh: true
+                )
             }
         )
         .task(id: route) {
-            await load(browseId: route.browseId, params: route.params, forceRefresh: false)
+            selectedChipId = nil
+            chips = []
+            sections = []
+            continuation = nil
+            isLoadingMore = false
+            await load(browseId: route.browseId, params: route.params, isRoot: true, forceRefresh: false)
         }
     }
 
-    private func load(browseId: String, params: String?, forceRefresh: Bool = false) async {
+    @discardableResult
+    private func load(
+        browseId: String,
+        params: String?,
+        isRoot: Bool,
+        forceRefresh: Bool = false
+    ) async -> Bool {
+        fetchGeneration += 1
+        let gen = fetchGeneration
+        isLoadingMore = false
+
         if !forceRefresh, let cached = engine.cache.browsePage(browseId: browseId, params: params) {
             sections = cached.sections
-            if !cached.chips.isEmpty { chips = cached.chips }
+            if (isRoot || chips.isEmpty) && !cached.chips.isEmpty {
+                chips = cached.chips
+            }
             continuation = cached.continuation
-            return
+            isLoading = false
+            return true
         }
         isLoading = true
-        defer { isLoading = false }
+        defer { if fetchGeneration == gen { isLoading = false } }
         do {
             let page = try await engine.cache.loadBrowsePage(
                 browseId: browseId,
@@ -484,54 +501,70 @@ struct RemoteBrowseView: View {
                     maxContinuationPages: 1
                 )
             }
+            guard fetchGeneration == gen else { return true }
             sections = page.sections
-            if !page.chips.isEmpty {
+            if (isRoot || chips.isEmpty) && !page.chips.isEmpty {
                 chips = page.chips
             }
             continuation = page.continuation
+            return true
         } catch {
-            // Keep existing state on transient error
+            // Keep existing state on transient error; caller rolls back chip selection if still current.
+            return fetchGeneration != gen
         }
     }
 
     private func selectChip(_ chip: BrowseChip) async {
-        let isDeselecting = selectedChipId == chip.id || chip.isSelected
-        if isDeselecting {
-            selectedChipId = nil
-            await load(
-                browseId: chip.deselectBrowseId ?? route.browseId,
-                params: chip.deselectParams ?? route.params,
-                forceRefresh: false
-            )
-        } else {
-            selectedChipId = chip.id
-            await load(browseId: chip.browseId, params: chip.params, forceRefresh: false)
+        let previousChipId = selectedChipId
+        let isDeselecting = previousChipId == chip.id
+        let nextChipId: String? = isDeselecting ? nil : chip.id
+        let browseId = isDeselecting ? (chip.deselectBrowseId ?? route.browseId) : chip.browseId
+        let params = isDeselecting ? (chip.deselectParams ?? route.params) : chip.params
+
+        selectedChipId = nextChipId
+        let succeededOrSuperseded = await load(
+            browseId: browseId,
+            params: params,
+            isRoot: nextChipId == nil,
+            forceRefresh: false
+        )
+        if !succeededOrSuperseded {
+            selectedChipId = previousChipId
         }
     }
 
     private func loadMore() async {
         guard !isLoadingMore, let token = continuation, !token.isEmpty else { return }
+        let gen = fetchGeneration
         isLoadingMore = true
-        defer { isLoadingMore = false }
+        defer { if fetchGeneration == gen { isLoadingMore = false } }
         do {
             let payload = try await engine.fetchBrowseContinuation(
                 continuation: token,
                 sectionOffset: (sections.count + 1) * 10
             )
+            guard fetchGeneration == gen else { return }
             if !payload.sections.isEmpty {
                 sections.append(contentsOf: payload.sections)
                 engine.cache.index(sections: payload.sections)
-                let activeBrowseId = chips.first(where: { $0.id == selectedChipId })?.browseId ?? route.browseId
-                let activeParams = chips.first(where: { $0.id == selectedChipId })?.params ?? route.params
+                let activeChip = chips.first(where: { $0.id == selectedChipId })
+                let activeBrowseId = activeChip?.browseId ?? route.browseId
+                let activeParams = activeChip?.params ?? route.params
                 engine.cache.storeBrowsePage(
-                    BrowsePagePayload(chips: chips, sections: sections, continuation: payload.continuation),
+                    BrowsePagePayload(
+                        chips: activeChip == nil ? chips : [],
+                        sections: sections,
+                        continuation: payload.continuation
+                    ),
                     browseId: activeBrowseId,
                     params: activeParams
                 )
             }
             continuation = payload.continuation
         } catch {
-            continuation = nil
+            if fetchGeneration == gen {
+                continuation = nil
+            }
         }
     }
 }

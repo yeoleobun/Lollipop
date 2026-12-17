@@ -349,6 +349,7 @@ final class MusicCacheStore {
             artistBrowseId: existing.artistBrowseId ?? incoming.artistBrowseId,
             albumBrowseId: existing.albumBrowseId ?? incoming.albumBrowseId,
             setVideoId: existing.setVideoId ?? incoming.setVideoId,
+            isLiked: existing.isLiked ?? incoming.isLiked,
             isExplicit: existing.isExplicit || incoming.isExplicit
         )
     }

@@ -15,9 +15,9 @@ struct VolumeControlView: View {
     @ViewState private var isDragging = false
 
     private var state: PlayerState { engine.playerState }
-    private var currentVolume: Double { state.isMuted ? 0 : state.volume }
+    private var currentVolume: Double { state.volume }
     private var volumeIcon: String {
-        AppSymbols.volumeSpeaker(volume: state.volume, isMuted: state.isMuted)
+        AppSymbols.volumeSpeaker(volume: state.volume)
     }
 
     private var volumeBinding: Binding<Double> {
@@ -45,15 +45,10 @@ struct VolumeControlView: View {
             .help(L10n.volume)
             .popover(isPresented: $showPopover, arrowEdge: .top) {
                 HStack(spacing: 10) {
-                    Button {
-                        engine.toggleMute()
-                    } label: {
-                        Image(systemName: volumeIcon)
-                            .font(.system(size: 13))
-                            .foregroundStyle(.secondary)
-                            .frame(width: 18)
-                    }
-                    .buttonStyle(.plain)
+                    Image(systemName: volumeIcon)
+                        .font(.system(size: 13))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 18)
 
                     Slider(value: volumeBinding, in: 0...100)
                         .frame(width: 120)
@@ -69,7 +64,7 @@ struct VolumeControlView: View {
     }
 
     /// Faithful macOS 27 Apple Podcasts full-screen Liquid Glass volume pill:
-    /// Liquid Glass capsule housing a mute speaker + subtle divider + track with
+    /// Liquid Glass capsule housing a low speaker + track with
     /// horizontal capsule thumb (which morphs into clear glass when dragged) + high speaker.
     private var podcastsLiquidGlassVolumePill: some View {
         let ratio = min(max(currentVolume / 100.0, 0), 1)
@@ -77,21 +72,10 @@ struct VolumeControlView: View {
         let thumbHeight: CGFloat = isDragging ? 16 : 13.5
 
         return HStack(spacing: 10) {
-            Button {
-                engine.toggleMute()
-            } label: {
-                Image(systemName: state.isMuted || currentVolume == 0 ? AppSymbols.speakerMuted : AppSymbols.speakerQuiet)
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.9))
-                    .frame(width: 16, height: 18)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .help(L10n.volume)
-
-            Rectangle()
-                .fill(.white.opacity(0.22))
-                .frame(width: 1, height: 16)
+            Image(systemName: AppSymbols.speakerQuiet)
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(.white.opacity(0.9))
+                .frame(width: 16, height: 18)
 
             GeometryReader { geo in
                 let width = max(geo.size.width, 1)

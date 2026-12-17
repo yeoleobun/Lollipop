@@ -13,6 +13,39 @@
     return document.querySelector(SELECTORS.MAIN_VIDEO) || document.querySelector(SELECTORS.ANY_VIDEO);
   }
 
+  function getAllMediaElements() {
+    return Array.from(document.querySelectorAll('video, audio'));
+  }
+
+  function logDiag(level, event, detail) {
+    post('diagnostic', {
+      level: level || 'info',
+      event: event || '',
+      detail: detail || ''
+    });
+  }
+
+  function pauseSecondaryMedia(primary) {
+    const media = getAllMediaElements();
+    let pausedCount = 0;
+    for (const el of media) {
+      if (el !== primary && !el.paused) {
+        try {
+          el.pause();
+          el.muted = true;
+          pausedCount += 1;
+        } catch (_) {}
+      }
+    }
+    if (pausedCount > 0) {
+      logDiag(
+        'warn',
+        'secondaryMediaPaused',
+        `paused=${pausedCount} totalMedia=${media.length}`
+      );
+    }
+  }
+
   function readPlayerState() {
     const video = getVideoEl();
     const mp = getMoviePlayer();
@@ -68,20 +101,17 @@
     let currentTime = 0;
     let duration = 0;
     let volume = 100;
-    let isMuted = false;
 
     if (video) {
       isPlaying = !video.paused && !video.ended && video.readyState > 0;
       currentTime = Number.isFinite(video.currentTime) ? video.currentTime : 0;
       duration = Number.isFinite(video.duration) ? video.duration : 0;
       volume = Math.round((video.volume ?? 1) * 100);
-      isMuted = !!video.muted;
     }
 
     if (mp) {
       try {
         if (typeof mp.getVolume === 'function') volume = mp.getVolume();
-        if (typeof mp.isMuted === 'function') isMuted = mp.isMuted();
         if (typeof mp.getDuration === 'function' && !duration) {
           const d = mp.getDuration();
           if (Number.isFinite(d) && d > 0) duration = d;
@@ -89,12 +119,24 @@
       } catch (_) {}
     }
 
-    let likeStatus = 'indifferent';
+    let likeStatus = null;
     const likeRenderer = bar?.querySelector(SELECTORS.LIKE_RENDERER);
     if (likeRenderer) {
-      const ls = likeRenderer.getAttribute('like-status');
+      const ls = (likeRenderer.getAttribute('like-status') || '').toUpperCase();
       if (ls === 'LIKE') likeStatus = 'like';
       else if (ls === 'DISLIKE') likeStatus = 'dislike';
+      else if (ls === 'INDIFFERENT') likeStatus = 'indifferent';
+
+      if (!likeStatus) {
+        const likeBtn =
+          likeRenderer.querySelector('#button-shape-like button') ||
+          likeRenderer.querySelector('like-button-view-model button') ||
+          likeRenderer.querySelector('.like button') ||
+          likeRenderer.querySelector('.like');
+        const pressed = likeBtn?.getAttribute('aria-pressed');
+        if (pressed === 'true') likeStatus = 'like';
+        else if (pressed === 'false') likeStatus = 'indifferent';
+      }
     }
 
     let repeatMode = 'off';
@@ -125,7 +167,6 @@
       currentTime,
       duration,
       volume,
-      isMuted,
       repeatMode,
       isShuffled,
       likeStatus,
@@ -145,6 +186,16 @@
   let bootstrapObserver = null;
   let emitTimer = null;
   let lastPostedSignature = '';
+  let pendingNavPlayTimer = null;
+  let playRequestGeneration = 0;
+
+  function cancelPendingNavPlay() {
+    playRequestGeneration += 1;
+    if (pendingNavPlayTimer) {
+      clearTimeout(pendingNavPlayTimer);
+      pendingNavPlayTimer = null;
+    }
+  }
 
   const VIDEO_EVENTS = [
     'play',
@@ -159,7 +210,8 @@
     'volumechange',
     'ratechange',
     'loadedmetadata',
-    'ended'
+    'ended',
+    'error'
   ];
 
   function emitState(force) {
@@ -176,7 +228,6 @@
       Math.round(state.currentTime * 4),
       Math.round(state.duration),
       state.volume,
-      state.isMuted,
       state.repeatMode,
       state.isShuffled,
       state.likeStatus,
@@ -204,6 +255,12 @@
   }
 
   function handleVideoEvent(ev) {
+    if (ev.type === 'play' || ev.type === 'playing') {
+      pauseSecondaryMedia(ev.target);
+    } else if (ev.type === 'error') {
+      const err = ev.target && ev.target.error;
+      logDiag('error', 'videoError', `code=${err ? err.code : 'unknown'} msg=${err ? err.message || '' : ''}`);
+    }
     if (ev.type === 'waiting' || ev.type === 'stalled') {
       isBuffering = true;
     } else if (ev.type === 'playing' || ev.type === 'canplay' || ev.type === 'seeked' || ev.type === 'pause' || ev.type === 'ended') {
@@ -277,22 +334,35 @@
     },
 
     togglePlay() {
+      cancelPendingNavPlay();
+      const video = getVideoEl();
+      if (video && !video.paused) {
+        pauseSecondaryMedia(video);
+      }
       const btn = document.querySelector(SELECTORS.PLAY_PAUSE_BUTTON);
       if (btn) {
         btn.click();
         return true;
       }
-      const video = getVideoEl();
       if (video) {
-        if (video.paused) video.play().catch(() => {});
-        else video.pause();
+        if (video.paused) {
+          pauseSecondaryMedia(video);
+          video.play().catch(() => {});
+        } else {
+          video.pause();
+          pauseSecondaryMedia(video);
+        }
         return true;
       }
       return false;
     },
 
     play() {
+      cancelPendingNavPlay();
       const video = getVideoEl();
+      if (video) {
+        pauseSecondaryMedia(video);
+      }
       if (video && video.paused) {
         const btn = document.querySelector(SELECTORS.PLAY_PAUSE_BUTTON);
         if (btn) btn.click();
@@ -301,11 +371,18 @@
     },
 
     pause() {
+      cancelPendingNavPlay();
       const video = getVideoEl();
       if (video && !video.paused) {
         const btn = document.querySelector(SELECTORS.PLAY_PAUSE_BUTTON);
         if (btn) btn.click();
         else video.pause();
+      }
+      pauseSecondaryMedia(video);
+      if (video && !video.paused) {
+        try {
+          video.pause();
+        } catch (_) {}
       }
     },
 
@@ -363,21 +440,6 @@
       return true;
     },
 
-    toggleMute() {
-      const mp = getMoviePlayer();
-      if (mp && typeof mp.isMuted === 'function') {
-        if (mp.isMuted()) mp.unMute();
-        else mp.mute();
-        return true;
-      }
-      const video = getVideoEl();
-      if (video) {
-        video.muted = !video.muted;
-        return true;
-      }
-      return false;
-    },
-
     toggleLike() {
       const btn = document.querySelector(SELECTORS.LIKE_BUTTON);
       if (btn) {
@@ -432,13 +494,21 @@
 
       if (app) {
         try {
+          cancelPendingNavPlay();
+          const currentPrimary = getVideoEl();
+          pauseSecondaryMedia(currentPrimary);
+          const reqGen = playRequestGeneration;
+
           if (typeof app.fire === 'function') {
             app.fire('yt-navigate', { endpoint });
           } else {
             app.dispatchEvent(new CustomEvent('yt-navigate', { detail: { endpoint }, bubbles: true, composed: true }));
           }
-          setTimeout(() => {
+          pendingNavPlayTimer = setTimeout(() => {
+            pendingNavPlayTimer = null;
+            if (reqGen !== playRequestGeneration) return;
             const v = getVideoEl();
+            pauseSecondaryMedia(v);
             if (v && v.paused) v.play().catch(() => {});
           }, CONSTANTS.NAV_PLAY_DELAY_MS);
           return true;
@@ -446,6 +516,7 @@
       }
 
       // Fallback URL navigation
+      logDiag('warn', 'playVideoFallbackNav', `videoId=${videoId || ''} playlistId=${effectivePlaylistId || ''}`);
       let url = `${CONSTANTS.ORIGIN}/watch?`;
       if (videoId) url += `v=${encodeURIComponent(videoId)}`;
       if (effectivePlaylistId) url += `${videoId ? '&' : ''}list=${encodeURIComponent(effectivePlaylistId)}`;

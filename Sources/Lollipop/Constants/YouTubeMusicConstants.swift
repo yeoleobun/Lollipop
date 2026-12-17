@@ -109,6 +109,7 @@ enum YouTubeMusicConstants {
         static let keyPayload = "payload"
         static let eventPlayerState = "playerState"
         static let eventEngineReady = "engineReady"
+        static let eventDiagnostic = "diagnostic"
 
         enum PayloadKey {
             static let videoId = "videoId"
@@ -121,7 +122,6 @@ enum YouTubeMusicConstants {
             static let currentTime = "currentTime"
             static let duration = "duration"
             static let volume = "volume"
-            static let isMuted = "isMuted"
             static let isShuffled = "isShuffled"
             static let isSignedIn = "isSignedIn"
             static let isReady = "isReady"
@@ -138,7 +138,6 @@ enum YouTubeMusicConstants {
         static let pause = "window.__lollipop?.pause()"
         static let next = "window.__lollipop?.next()"
         static let previous = "window.__lollipop?.previous()"
-        static let toggleMute = "window.__lollipop?.toggleMute()"
         static let toggleLike = "window.__lollipop?.toggleLike()"
         static let toggleShuffle = "window.__lollipop?.toggleShuffle()"
         static let cycleRepeat = "window.__lollipop?.cycleRepeat()"
@@ -159,6 +158,14 @@ enum YouTubeMusicConstants {
 
         static func likeTrack(videoIdJSON: String) -> String {
             "return await window.__lollipop.likeTrack(\(videoIdJSON));"
+        }
+
+        static func unlikeTrack(videoIdJSON: String) -> String {
+            "return await window.__lollipop.unlikeTrack(\(videoIdJSON));"
+        }
+
+        static func fetchLikedVideoIds(maxPages: Int = 15) -> String {
+            "return await window.__lollipop.fetchLikedVideoIds(\(maxPages));"
         }
 
         static func fetchBrowse(browseIdJSON: String) -> String {

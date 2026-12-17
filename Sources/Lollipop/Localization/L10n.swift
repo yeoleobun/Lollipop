@@ -47,8 +47,6 @@ enum L10n {
     static var controlsMenu: String { t("Controls", "控制") }
     static var increaseVolume: String { t("Increase Volume", "调高音量") }
     static var decreaseVolume: String { t("Decrease Volume", "调低音量") }
-    static var mute: String { t("Mute", "静音") }
-    static var unmute: String { t("Unmute", "取消静音") }
     static var likeCurrentSong: String { t("Like Current Song", "喜欢当前歌曲") }
     static var toggleShuffle: String { t("Toggle Shuffle", "切换随机播放") }
     static var cycleRepeat: String { t("Cycle Repeat", "切换循环模式") }
@@ -75,6 +73,9 @@ enum L10n {
     static var previousTrack: String { t("Previous Track", "上一首") }
     static var nextTrack: String { t("Next Track", "下一首") }
     static var repeatMode: String { t("Repeat", "循环播放") }
+    static var repeatOff: String { t("Repeat: Off", "循环播放：关闭") }
+    static var repeatAll: String { t("Repeat: All", "循环播放：全部") }
+    static var repeatOne: String { t("Repeat: One", "循环播放：单曲") }
     static var volume: String { t("Volume", "音量") }
     static var like: String { t("Like", "喜欢") }
     static var unlike: String { t("Unlike", "取消喜欢") }
@@ -114,6 +115,9 @@ enum L10n {
     static var librarySignInPrompt: String { t("Sign in with Google to sync your YouTube Music library.", "请登录 Google 账号以同步您的 YouTube Music 音乐库。") }
     static var engineUnexpectedResponse: String { t("Unexpected response from YouTube Music engine.", "YouTube Music 引擎返回了意外响应。") }
     static var engineRequestFailed: String { t("YouTube Music request failed.", "YouTube Music 请求失败。") }
+    static var engineOffline: String { t("No internet connection. Waiting for network…", "无网络连接，正在等待网络恢复…") }
+    static var engineLoadFailed: String { t("Unable to reach YouTube Music. Check your connection and try again.", "无法连接 YouTube Music，请检查网络连接后重试。") }
+    static var engineConnecting: String { t("Connecting to YouTube Music…", "正在连接 YouTube Music…") }
 
     // MARK: - Sign In, Account & Embedded Player
     static var signInWithGoogle: String { t("Sign in with Google", "使用 Google 账号登录") }

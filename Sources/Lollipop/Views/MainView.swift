@@ -251,7 +251,7 @@ struct MainView: View {
             BrowseView(
                 title: L10n.home,
                 sections: engine.homeSections,
-                isLoading: engine.isLoadingHome,
+                isLoading: engine.isLoadingHome || (engine.isEngineStarting && engine.homeSections.isEmpty),
                 engine: engine,
                 chips: engine.homeChips,
                 selectedChipId: engine.selectedHomeChip?.id,
@@ -269,7 +269,7 @@ struct MainView: View {
             BrowseView(
                 title: L10n.explore,
                 sections: engine.exploreSections,
-                isLoading: engine.isLoadingExplore,
+                isLoading: engine.isLoadingExplore || (engine.isEngineStarting && engine.exploreSections.isEmpty),
                 engine: engine,
                 onOpenCollection: openRoute,
                 onOpenSection: openSection,
@@ -284,7 +284,7 @@ struct MainView: View {
             BrowseView(
                 title: L10n.charts,
                 sections: engine.chartsSections,
-                isLoading: engine.isLoadingCharts,
+                isLoading: engine.isLoadingCharts || (engine.isEngineStarting && engine.chartsSections.isEmpty),
                 engine: engine,
                 onOpenCollection: openRoute,
                 onOpenSection: openSection,
@@ -312,7 +312,7 @@ struct MainView: View {
             BrowseView(
                 title: L10n.history,
                 sections: engine.historySections,
-                isLoading: engine.isLoadingHistory,
+                isLoading: engine.isLoadingHistory || (engine.isEngineStarting && engine.historySections.isEmpty),
                 engine: engine,
                 onOpenCollection: openRoute,
                 onOpenSection: openSection,

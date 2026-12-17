@@ -149,6 +149,23 @@ struct SearchView: View {
 
             Spacer(minLength: 12)
 
+            if let vid = item.videoId, !vid.isEmpty, engine.isSignedIn {
+                let liked = engine.isLiked(videoId: vid)
+                Button {
+                    Task {
+                        await engine.toggleLikeTrack(videoId: vid)
+                    }
+                } label: {
+                    Image(systemName: liked ? AppSymbols.heartFill : AppSymbols.heart)
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundStyle(liked ? AppColors.accent : .secondary.opacity(0.65))
+                        .frame(width: 26, height: 26)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(liked ? L10n.unlike : L10n.like)
+            }
+
             if item.videoId != nil || item.artistBrowseId != nil || item.albumBrowseId != nil {
                 TrackEllipsisMenuButton(
                     style: .rowSubtle,

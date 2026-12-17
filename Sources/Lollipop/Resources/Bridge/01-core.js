@@ -40,7 +40,8 @@
     PLAYER_BAR_BYLINE_LINKS: '.byline.ytmusic-player-bar a',
     PLAYER_BAR_IMAGE: 'img.image.ytmusic-player-bar',
     LIKE_RENDERER: 'ytmusic-like-button-renderer',
-    LIKE_BUTTON: 'ytmusic-player-bar ytmusic-like-button-renderer .like',
+    LIKE_BUTTON:
+      'ytmusic-player-bar ytmusic-like-button-renderer #button-shape-like button, ytmusic-player-bar ytmusic-like-button-renderer like-button-view-model button, ytmusic-player-bar ytmusic-like-button-renderer .like button, ytmusic-player-bar ytmusic-like-button-renderer .like',
     REPEAT_BUTTON: '.repeat',
     SHUFFLE_BUTTON: '.shuffle',
     PLAYER_BAR_REPEAT: 'ytmusic-player-bar .repeat',

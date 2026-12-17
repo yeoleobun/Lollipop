@@ -29,12 +29,22 @@ struct GoogleSignInWebView: NSViewRepresentable {
         webView.uiDelegate = context.coordinator
 
         if let url = URL(string: AppConstants.googleSignInURL) {
+            DiagnosticLogger.shared.info("Auth", "Opening GoogleSignInWebView")
             webView.load(URLRequest(url: url))
         }
         return webView
     }
 
     func updateNSView(_ nsView: WKWebView, context: Context) {}
+
+    static func dismantleNSView(_ nsView: WKWebView, coordinator: Coordinator) {
+        DiagnosticLogger.shared.info("Auth", "Dismantling GoogleSignInWebView")
+        nsView.stopLoading()
+        nsView.navigationDelegate = nil
+        nsView.uiDelegate = nil
+        nsView.configuration.userContentController.removeAllUserScripts()
+        nsView.loadHTMLString("", baseURL: nil)
+    }
 
     @MainActor
     final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
@@ -86,6 +96,7 @@ struct GoogleSignInWebView: NSViewRepresentable {
         private func finishOnce() {
             guard !didComplete else { return }
             didComplete = true
+            DiagnosticLogger.shared.info("Auth", "GoogleSignInWebView completed")
             onCompleted()
         }
     }

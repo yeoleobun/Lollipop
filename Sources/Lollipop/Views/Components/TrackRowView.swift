@@ -65,6 +65,25 @@ struct TrackRowView: View {
                 }
             }
 
+            if let vid = item.videoId, !vid.isEmpty, let engine, engine.isSignedIn {
+                let liked = engine.isLiked(videoId: vid)
+                if liked || isHovered {
+                    Button {
+                        Task {
+                            await engine.toggleLikeTrack(videoId: vid)
+                        }
+                    } label: {
+                        Image(systemName: liked ? AppSymbols.heartFill : AppSymbols.heart)
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(liked ? AppColors.accent : .secondary)
+                            .frame(width: 26, height: 24)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help(liked ? L10n.unlike : L10n.like)
+                }
+            }
+
             if isHovered && hasMenuActions {
                 TrackEllipsisMenuButton(
                     style: .rowSubtle,

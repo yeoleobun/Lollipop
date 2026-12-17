@@ -24,10 +24,11 @@ final class UpdateChecker {
     var showUpdateSheet = false
 
     var currentVersion: String {
-        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.0"
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "dev"
     }
 
     func checkOnLaunchIfNeeded() {
+        guard currentVersion != "dev" else { return }
         let last = UserDefaults.standard.double(forKey: Self.lastCheckKey)
         let now = Date().timeIntervalSince1970
         if now - last < Self.autoCheckInterval {
@@ -145,8 +146,9 @@ final class UpdateChecker {
     }
 
     nonisolated static func isVersion(_ candidate: String, newerThan current: String) -> Bool {
-        let a = normalizeVersion(candidate).split(separator: ".").map { Int($0.prefix(while: \.isNumber)) ?? 0 }
-        let b = normalizeVersion(current).split(separator: ".").map { Int($0.prefix(while: \.isNumber)) ?? 0 }
+        let a = numericComponents(of: candidate)
+        let b = numericComponents(of: current)
+        guard !a.isEmpty, !b.isEmpty else { return false }
         let count = max(a.count, b.count)
         for i in 0..<count {
             let av = i < a.count ? a[i] : 0
@@ -154,5 +156,12 @@ final class UpdateChecker {
             if av != bv { return av > bv }
         }
         return false
+    }
+
+    private nonisolated static func numericComponents(of raw: String) -> [Int] {
+        let normalized = normalizeVersion(raw)
+        let core = normalized.split(maxSplits: 1, whereSeparator: { $0 == "-" || $0 == "+" }).first ?? Substring(normalized)
+        let parts = core.split(separator: ".").compactMap { Int($0) }
+        return parts
     }
 }

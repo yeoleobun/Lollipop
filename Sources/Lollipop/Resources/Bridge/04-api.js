@@ -461,8 +461,85 @@
 
     async likeTrack(videoId) {
       if (!videoId) return JSON.stringify({ ok: false });
-      await innertube('like/like', { target: { videoId } });
-      return JSON.stringify({ ok: true });
+      const data = await innertube('like/like', { target: { videoId } });
+      return JSON.stringify({ ok: !data?.error });
+    },
+
+    async unlikeTrack(videoId) {
+      if (!videoId) return JSON.stringify({ ok: false });
+      const data = await innertube('like/removelike', { target: { videoId } });
+      return JSON.stringify({ ok: !data?.error });
+    },
+
+    async fetchLikedVideoIds(maxPages) {
+      const ids = new Set();
+      const pageLimit = Math.max(1, Math.min(Number(maxPages) || 15, 30));
+
+      function extractPlaylistShelf(data) {
+        const contents = findSectionListContents(data);
+        for (const entry of contents) {
+          if (entry.musicPlaylistShelfRenderer) return entry.musicPlaylistShelfRenderer;
+          if (entry.musicShelfRenderer) return entry.musicShelfRenderer;
+          if (entry.itemSectionRenderer && Array.isArray(entry.itemSectionRenderer.contents)) {
+            for (const sub of entry.itemSectionRenderer.contents) {
+              if (sub.musicPlaylistShelfRenderer) return sub.musicPlaylistShelfRenderer;
+              if (sub.musicShelfRenderer) return sub.musicShelfRenderer;
+            }
+          }
+        }
+        return (
+          data?.continuationContents?.musicPlaylistShelfContinuation ||
+          data?.continuationContents?.musicShelfContinuation ||
+          null
+        );
+      }
+
+      function collectIdsAndContinuation(shelf) {
+        if (!shelf) return null;
+        let nextToken = null;
+        for (const c of shelf.contents || []) {
+          const r = c.musicResponsiveListItemRenderer;
+          if (r) {
+            const vid =
+              r.playlistItemData?.videoId ||
+              r.overlay?.musicItemThumbnailOverlayRenderer?.content?.musicPlayButtonRenderer
+                ?.playNavigationEndpoint?.watchEndpoint?.videoId ||
+              r.flexColumns?.[0]?.musicResponsiveListItemFlexColumnRenderer?.text?.runs?.[0]
+                ?.navigationEndpoint?.watchEndpoint?.videoId;
+            if (vid) ids.add(vid);
+          }
+          const contToken =
+            c.continuationItemRenderer?.continuationEndpoint?.continuationCommand?.token;
+          if (contToken && !nextToken) nextToken = contToken;
+        }
+        if (!nextToken && Array.isArray(shelf.continuations)) {
+          for (const cont of shelf.continuations) {
+            const token =
+              cont?.nextContinuationData?.continuation ||
+              cont?.reloadContinuationData?.continuation;
+            if (token) {
+              nextToken = token;
+              break;
+            }
+          }
+        }
+        return nextToken;
+      }
+
+      const firstData = await innertube('browse', { browseId: BROWSE_ID.LIKED_MUSIC_VL });
+      let continuation = collectIdsAndContinuation(extractPlaylistShelf(firstData));
+
+      for (let page = 1; page < pageLimit && continuation; page++) {
+        try {
+          const nextData = await innertube('browse', { continuation });
+          const nextToken = collectIdsAndContinuation(extractPlaylistShelf(nextData));
+          continuation = nextToken && nextToken !== continuation ? nextToken : null;
+        } catch (_) {
+          break;
+        }
+      }
+
+      return JSON.stringify(Array.from(ids));
     },
 
     async fetchQueueAndLyrics(videoId) {
@@ -494,6 +571,23 @@
       if (activeParams) nextBody.params = activeParams;
 
       const data = await innertube('next', nextBody);
+      let likeStatus = null;
+      const overlayActions = data?.playerOverlays?.playerOverlayRenderer?.actions;
+      if (Array.isArray(overlayActions)) {
+        for (const action of overlayActions) {
+          const ls = (action?.likeButtonRenderer?.likeStatus || '').toUpperCase();
+          if (ls === 'LIKE') {
+            likeStatus = 'like';
+            break;
+          } else if (ls === 'DISLIKE') {
+            likeStatus = 'dislike';
+            break;
+          } else if (ls === 'INDIFFERENT') {
+            likeStatus = 'indifferent';
+            break;
+          }
+        }
+      }
       const tabs =
         data?.contents?.singleColumnMusicWatchNextResultsRenderer?.tabbedRenderer
           ?.watchNextTabbedResultsRenderer?.tabs || [];
@@ -609,7 +703,7 @@
         } catch (_) {}
       }
 
-      return JSON.stringify({ queue, lyrics });
+      return JSON.stringify({ queue, lyrics, likeStatus });
     }
   };
 
